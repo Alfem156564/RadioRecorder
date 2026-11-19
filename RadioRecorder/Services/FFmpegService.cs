@@ -240,7 +240,7 @@ public class FFmpegService
                     break;
 
                 Console.WriteLine(
-                    $"FFmpeg [{process.Id}]: {line}");
+                    $"{_processStations.GetValueOrDefault(process.Id, "ffmpeg")} [PID {process.Id}]: {line}");
 
                 if (IsSignificantFfmpegError(line) &&
                     _processStations.TryGetValue(
@@ -266,7 +266,7 @@ public class FFmpegService
             }
 
             Console.WriteLine(
-                $"FFmpeg [{process.Id}] terminó. " +
+                $"{_processStations.GetValueOrDefault(process.Id, "ffmpeg")} [PID {process.Id}] terminó. " +
                 $"ExitCode: {process.ExitCode}");
         }
         catch (ObjectDisposedException)
@@ -433,9 +433,8 @@ public class FFmpegService
             $"-f mp3 " +
             $"\"{outputFile}\"";
 
-        Console.WriteLine(
-            $"🎙️ Iniciando grabación: " +
-            $"{station.Name}");
+        var processLabel = $"ffmpeg_{(string.IsNullOrWhiteSpace(station.Abbreviation) ? station.Id.ToString("N")[..8] : station.Abbreviation.Trim())}";
+        Console.WriteLine($"🎙️ Iniciando {processLabel} para {station.Name}...");
 
         Console.WriteLine(
             $"FFmpeg: {arguments}");
@@ -472,6 +471,7 @@ public class FFmpegService
 
         _ffmpegProgress[process.Id] = 0;
         _processStations[process.Id] = station.Name;
+        Console.WriteLine($"Proceso asignado: {processLabel} [PID {process.Id}].");
 
         _ = ReadProgressAsync(process);
         _ = ReadOutputAsync(process);

@@ -180,6 +180,23 @@ public class ContinuousRecordingService
     }
 
 
+    public Task AddStationsAsync(IReadOnlyList<RadioStation> stations)
+    {
+        if (_cancellationTokenSource is null)
+            throw new InvalidOperationException("La grabación todavía no está iniciada.");
+
+        var existingIds = _stationTasks.Count; // Tasks are appended; station identity is checked by caller.
+        foreach (var station in stations)
+        {
+            if (_currentSegments.ContainsKey(station.Id))
+                continue;
+
+            _stationTasks.Add(RunStationAsync(station, _cancellationTokenSource.Token));
+        }
+
+        return Task.CompletedTask;
+    }
+
     public async Task StopAsync()
     {
         if (_cancellationTokenSource is null)

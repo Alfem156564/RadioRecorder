@@ -4,6 +4,8 @@ public class RadioStation
 {
     public Guid Id { get; set; } = Guid.NewGuid();
 
+    public int PlazaId { get; set; }
+
     public string Name { get; set; } = string.Empty;
 
     public string Abbreviation { get; set; } = string.Empty;

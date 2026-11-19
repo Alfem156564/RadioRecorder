@@ -43,18 +43,46 @@ public sealed class RecordingApplicationService : IAsyncDisposable
 
     public async Task StartAsync(
         IRadioStationProvider stationProvider,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        IReadOnlyCollection<Guid>? selectedStationIds = null)
     {
-        if (_isRunning)
-            return;
+        var stations = await stationProvider.GetStationsAsync(cancellationToken);
 
-        var stations = await stationProvider.GetStationsAsync(
-            cancellationToken);
+        if (selectedStationIds is not null)
+            stations = stations.Where(station => selectedStationIds.Contains(station.Id)).ToList();
 
         if (stations.Count == 0)
+            throw new InvalidOperationException("No hay estaciones seleccionadas para grabar.");
+
+        if (_isRunning)
         {
-            throw new InvalidOperationException(
-                "El provider seleccionado no devolvió estaciones.");
+            var alreadyRunningIds = Stations.Select(station => station.Id).ToHashSet();
+            var newStations = stations
+                .Where(station => !alreadyRunningIds.Contains(station.Id))
+                .ToList();
+
+            if (newStations.Count == 0)
+                throw new InvalidOperationException("Las estaciones seleccionadas ya están agregadas o grabándose.");
+
+            var additionalScheduleProvider = new ManualScheduleProvider();
+            foreach (var station in newStations)
+                ManualScheduleConfiguration.Configure(additionalScheduleProvider, station);
+
+            var additionalPrograms = new List<RadioProgram>();
+            foreach (var station in newStations)
+                additionalPrograms.AddRange(await additionalScheduleProvider.GetProgramsAsync(station, cancellationToken));
+
+            var additionalErrors = new ScheduleValidator().Validate(additionalPrograms);
+            if (additionalErrors.Count > 0)
+                throw new InvalidOperationException("Hay errores en los horarios:\n" +
+                    string.Join("\n", additionalErrors.Select(error => $"• {error}")));
+
+            await _recordingService!.AddStationsAsync(newStations);
+            await _programMonitorService!.AddStationsAsync(newStations);
+
+            Stations = Stations.Concat(newStations).ToList();
+            _stationProvider = stationProvider;
+            return;
         }
 
         // Configurar los programas como lo hacía Program.cs.
@@ -111,7 +139,7 @@ public sealed class RecordingApplicationService : IAsyncDisposable
                 // Los diagnósticos de FFmpeg también aparecen en la tabla de
                 // errores. Persistirlos aquí para que el JSON diario refleje
                 // los mismos eventos que recibe la interfaz.
-                var station = stations.FirstOrDefault(item =>
+                var station = Stations.Concat(stations).FirstOrDefault(item =>
                     string.Equals(
                         item.Name,
                         stationName,

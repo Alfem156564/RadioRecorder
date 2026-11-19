@@ -77,6 +77,19 @@ public class ProgramMonitorService
             $"{stations.Count}");
     }
 
+    public Task AddStationsAsync(IReadOnlyList<RadioStation> stations)
+    {
+        if (_cancellationTokenSource is null)
+            throw new InvalidOperationException("El monitor todavía no está iniciado.");
+
+        foreach (var station in stations)
+        {
+            _stationTasks.Add(MonitorStationAsync(station, _cancellationTokenSource.Token));
+        }
+
+        return Task.CompletedTask;
+    }
+
     public async Task StopAsync()
     {
         if (_cancellationTokenSource is null)

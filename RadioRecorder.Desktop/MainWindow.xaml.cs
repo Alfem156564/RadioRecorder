@@ -2,6 +2,7 @@
 using RadioRecorder.Data;
 using RadioRecorder.Desktop.Services;
 using RadioRecorder.Interfaces;
+using RadioRecorder.Models;
 using RadioRecorder.Services;
 using RadioRecorder.Services.StationProviders;
 using System;
@@ -42,6 +43,12 @@ public partial class MainWindow : Window
         _stationStatuses;
 
     private bool _isStartingOrStopping;
+    private bool _loadingPlazaSelection;
+    private SqlRadioStationProvider? _sqlProvider;
+    private IReadOnlyList<RadioStation> _allSqlStations = Array.Empty<RadioStation>();
+    private readonly ObservableCollection<PlazaStationItem> _plazaStations = [];
+
+    public ObservableCollection<PlazaStationItem> PlazaStations => _plazaStations;
 
     public MainWindow()
     {
@@ -57,12 +64,122 @@ public partial class MainWindow : Window
             $"  •  Actualización automática cada {intervalText}";
 
         DataContext = this;
+        PlazaStationsDataGrid.ItemsSource = _plazaStations;
 
         _stationStatusTimer = new DispatcherTimer
         {
             Interval = TimeSpan.FromSeconds(StationStatusRefreshIntervalSeconds)
         };
         _stationStatusTimer.Tick += (_, _) => RefreshStationStatuses();
+    }
+
+    private async void Window_Loaded(object sender, RoutedEventArgs e)
+    {
+        await LoadSqlPlazasAsync();
+    }
+
+    private async Task LoadSqlPlazasAsync()
+    {
+        try
+        {
+            _loadingPlazaSelection = true;
+            _sqlProvider = SqlRadioStationProvider.CreateFromEnvironment();
+            var plazas = await _sqlProvider.GetPlazasAsync();
+            _allSqlStations = await _sqlProvider.GetStationsAsync();
+            var plazaOptions = new List<PlazaItem> { new(0, "Todas las plazas") };
+            plazaOptions.AddRange(plazas.Select(p => new PlazaItem(p.Id, p.Name)));
+            PlazaComboBox.ItemsSource = plazaOptions;
+            PlazaComboBox.SelectedIndex = 0;
+            if (PlazaComboBox.SelectedItem is PlazaItem selected)
+                ShowStationsForPlaza(selected.Id);
+            Log($"Plazas SQL cargadas: {plazas.Count}; estaciones disponibles: {_allSqlStations.Count}.");
+        }
+        catch (Exception ex)
+        {
+            Log($"No se pudieron cargar las plazas SQL: {ex.Message}");
+        }
+        finally
+        {
+            _loadingPlazaSelection = false;
+        }
+    }
+
+    private void PlazaComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loadingPlazaSelection || PlazaComboBox.SelectedItem is not PlazaItem plaza)
+            return;
+        ShowStationsForPlaza(plaza.Id);
+    }
+
+    private void ShowStationsForPlaza(int plazaId)
+    {
+        _plazaStations.Clear();
+        var stationsToShow = plazaId == 0
+            ? _allSqlStations
+            : _allSqlStations.Where(s => s.PlazaId == plazaId);
+
+        var alreadyAddedIds = _applicationService?.Stations.Select(s => s.Id).ToHashSet()
+            ?? new HashSet<Guid>();
+
+        foreach (var station in stationsToShow.OrderBy(s => s.Name))
+        {
+            _plazaStations.Add(new PlazaStationItem
+            {
+                Id = station.Id,
+                Abbreviation = station.Abbreviation,
+                Name = station.Name,
+                Frequency = station.Frequency,
+                StreamUrl = station.StreamUrl,
+                IsSelected = !alreadyAddedIds.Contains(station.Id)
+            });
+        }
+        _loadingPlazaSelection = true;
+        SelectAllStationsCheckBox.IsChecked =
+            _plazaStations.Count > 0 && _plazaStations.All(item => item.IsSelected);
+        _loadingPlazaSelection = false;
+    }
+
+    private void PlazaStationRow_MouseDoubleClick(
+        object sender,
+        System.Windows.Input.MouseButtonEventArgs e)
+    {
+        if (sender is not DataGridRow row ||
+            row.Item is not PlazaStationItem station)
+        {
+            return;
+        }
+
+        station.IsSelected = !station.IsSelected;
+
+        // Mantener sincronizado el checkbox general con la selección de las filas.
+        _loadingPlazaSelection = true;
+        var allSelected = _plazaStations.Count > 0 &&
+                          _plazaStations.All(item => item.IsSelected);
+        SelectAllStationsCheckBox.IsChecked = allSelected;
+        _loadingPlazaSelection = false;
+
+        e.Handled = true;
+    }
+
+    private void SelectAllStationsCheckBox_Changed(
+     object sender,
+     RoutedEventArgs e)
+    {
+        if (_loadingPlazaSelection)
+            return;
+
+        // El checkbox del encabezado y el checkbox superior comparten esta acción.
+        var selected = sender is CheckBox checkBox
+            ? checkBox.IsChecked == true
+            : SelectAllStationsCheckBox.IsChecked == true;
+
+        _loadingPlazaSelection = true;
+        SelectAllStationsCheckBox.IsChecked = selected;
+
+        foreach (var station in _plazaStations)
+            station.IsSelected = selected;
+
+        _loadingPlazaSelection = false;
     }
 
     private async void StartButton_Click(
@@ -99,17 +216,36 @@ public partial class MainWindow : Window
             IRadioStationProvider stationProvider =
                 CreateStationProvider(providerType);
 
-            // Los errores se cuentan por sesión de grabación.
-            _recordingErrors.Clear();
-            _errorOccurrences.Clear();
+            var isAddingToRunningSession = _applicationService?.IsRunning == true;
 
-            _applicationService = new RecordingApplicationService();
-            _applicationService.RecordingErrorRegistered +=
-                OnRecordingErrorRegistered;
+            if (!isAddingToRunningSession)
+            {
+                // Los errores se cuentan por sesión de grabación.
+                _recordingErrors.Clear();
+                _errorOccurrences.Clear();
 
-            await _applicationService.StartAsync(stationProvider);
+                _applicationService = new RecordingApplicationService();
+                _applicationService.RecordingErrorRegistered += OnRecordingErrorRegistered;
+            }
 
-            StartButton.Visibility = Visibility.Collapsed;
+            IReadOnlyCollection<Guid>? selectedStationIds = null;
+            if (providerType == "Sql")
+            {
+                selectedStationIds = _plazaStations
+                    .Where(item => item.IsSelected)
+                    .Select(item => item.Id)
+                    .ToArray();
+                if (selectedStationIds.Count == 0)
+                    throw new InvalidOperationException("Selecciona al menos una estación de la plaza.");
+            }
+
+            await _applicationService.StartAsync(
+                stationProvider,
+                selectedStationIds: selectedStationIds);
+
+            StartButton.Visibility = Visibility.Visible;
+            StartButton.Content = "＋  Agregar estaciones seleccionadas";
+            StartButton.IsEnabled = true;
             StopButton.Visibility = Visibility.Visible;
             RefreshStationsButton.IsEnabled = true;
             RefreshStationStatuses();
@@ -118,7 +254,9 @@ public partial class MainWindow : Window
             StatusText.Text = "Grabando";
             StatusIndicator.Fill = Brushes.Green;
 
-            Log($"Estaciones cargadas: {_applicationService.Stations.Count}");
+            Log(isAddingToRunningSession
+                ? $"Estaciones agregadas. Total en sesión: {_applicationService.Stations.Count}"
+                : $"Estaciones cargadas: {_applicationService.Stations.Count}");
 
             foreach (var station in _applicationService.Stations)
             {
@@ -142,15 +280,15 @@ public partial class MainWindow : Window
                 MessageBoxButton.OK,
                 MessageBoxImage.Error);
 
-            if (_applicationService is not null)
+            if (_applicationService is not null && !_applicationService.IsRunning)
             {
                 await _applicationService.DisposeAsync();
                 _applicationService = null;
             }
 
-            ProviderComboBox.IsEnabled = true;
+            ProviderComboBox.IsEnabled = _applicationService?.IsRunning != true;
             StartButton.IsEnabled = true;
-            RefreshStationsButton.IsEnabled = false;
+            RefreshStationsButton.IsEnabled = _applicationService?.IsRunning == true;
         }
         finally
         {
@@ -186,6 +324,7 @@ public partial class MainWindow : Window
 
             StopButton.Visibility = Visibility.Collapsed;
             StartButton.Visibility = Visibility.Visible;
+            StartButton.Content = "▶  Iniciar grabaciones";
             RefreshStationsButton.IsEnabled = false;
 
             StatusText.Text = "Detenido";
@@ -432,6 +571,24 @@ public partial class MainWindow : Window
         base.OnClosed(e);
     }
 
+
+    public sealed record PlazaItem(int Id, string Name);
+
+    public sealed class PlazaStationItem : INotifyPropertyChanged
+    {
+        private bool _isSelected = true;
+        public Guid Id { get; set; }
+        public string Abbreviation { get; set; } = string.Empty;
+        public string Name { get; set; } = string.Empty;
+        public string Frequency { get; set; } = string.Empty;
+        public string StreamUrl { get; set; } = string.Empty;
+        public bool IsSelected
+        {
+            get => _isSelected;
+            set { if (_isSelected == value) return; _isSelected = value; PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsSelected))); }
+        }
+        public event PropertyChangedEventHandler? PropertyChanged;
+    }
 
     public sealed class StationStatusItem : INotifyPropertyChanged
     {
