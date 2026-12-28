@@ -58,13 +58,10 @@ public class ProgramMonitorService
 
         _stationTasks.Clear();
 
-        foreach (var station in stations)
+        for (var i = 0; i < stations.Count; i++)
         {
-            var task =
-                MonitorStationAsync(
-                    station,
-                    _cancellationTokenSource.Token);
-
+            var task = MonitorStationStaggeredAsync(
+                stations[i], i, _cancellationTokenSource.Token);
             _stationTasks.Add(task);
         }
 
@@ -82,9 +79,10 @@ public class ProgramMonitorService
         if (_cancellationTokenSource is null)
             throw new InvalidOperationException("El monitor todavía no está iniciado.");
 
-        foreach (var station in stations)
+        for (var i = 0; i < stations.Count; i++)
         {
-            _stationTasks.Add(MonitorStationAsync(station, _cancellationTokenSource.Token));
+            _stationTasks.Add(MonitorStationStaggeredAsync(
+                stations[i], i, _cancellationTokenSource.Token));
         }
 
         return Task.CompletedTask;
@@ -125,6 +123,19 @@ public class ProgramMonitorService
         _cancellationTokenSource.Dispose();
 
         _cancellationTokenSource = null;
+    }
+
+
+    // Distribuye las consultas iniciales para evitar que todas las estaciones
+    // abran su conexión ICY en el mismo instante. La cadencia posterior sigue
+    // siendo de 30 segundos por estación.
+    private async Task MonitorStationStaggeredAsync(
+        RadioStation station, int index, CancellationToken cancellationToken)
+    {
+        if (index > 0)
+            await Task.Delay(TimeSpan.FromMilliseconds((index % 40) * 250), cancellationToken);
+
+        await MonitorStationAsync(station, cancellationToken);
     }
 
     private async Task MonitorStationAsync(

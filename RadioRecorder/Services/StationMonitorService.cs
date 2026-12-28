@@ -7,6 +7,10 @@ public class StationMonitorService
 {
     private readonly HttpClient _httpClient;
 
+    // Evita abrir decenas de conexiones ICY simultáneas cuando se monitorean
+    // muchas estaciones. La grabación FFmpeg no utiliza este límite.
+    private readonly SemaphoreSlim _metadataConcurrency = new(5, 5);
+
     public StationMonitorService()
     {
         _httpClient = new HttpClient();
@@ -22,8 +26,16 @@ public class StationMonitorService
         RadioStation station,
         CancellationToken cancellationToken = default)
     {
+        var entered = false;
+        using var requestTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        requestTimeout.CancelAfter(TimeSpan.FromSeconds(12));
+        var requestToken = requestTimeout.Token;
+
         try
         {
+            await _metadataConcurrency.WaitAsync(requestToken);
+            entered = true;
+
             using var request =
                 new HttpRequestMessage(
                     HttpMethod.Get,
@@ -38,7 +50,7 @@ public class StationMonitorService
                 await _httpClient.SendAsync(
                     request,
                     HttpCompletionOption.ResponseHeadersRead,
-                    cancellationToken);
+                    requestToken);
 
             response.EnsureSuccessStatusCode();
 
@@ -107,7 +119,7 @@ public class StationMonitorService
 
             await using var stream =
                 await response.Content.ReadAsStreamAsync(
-                    cancellationToken);
+                    requestToken);
 
             // Para obtener la primera metadata
             // necesitamos saltar los primeros bytes
@@ -119,7 +131,7 @@ public class StationMonitorService
                 await ReadExactlyAsync(
                     stream,
                     audioBuffer,
-                    cancellationToken);
+                    requestToken);
 
             if (bytesRead < metaInt)
             {
@@ -130,8 +142,10 @@ public class StationMonitorService
             // TAMAÑO DE METADATA
             // ==========================================
 
-            var lengthByte =
-                stream.ReadByte();
+            var lengthBuffer = new byte[1];
+            var lengthBytesRead = await stream.ReadAsync(
+                lengthBuffer.AsMemory(0, 1), requestToken);
+            var lengthByte = lengthBytesRead == 1 ? lengthBuffer[0] : -1;
 
             if (lengthByte < 0)
             {
@@ -157,7 +171,7 @@ public class StationMonitorService
                 await ReadExactlyAsync(
                     stream,
                     metadataBuffer,
-                    cancellationToken);
+                    requestToken);
 
             if (bytesRead < metadataLength)
             {
@@ -174,6 +188,11 @@ public class StationMonitorService
 
             return info;
         }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            // El servidor no entregó la metadata dentro del límite de lectura.
+            return null;
+        }
         catch (OperationCanceledException)
         {
             throw;
@@ -185,6 +204,11 @@ public class StationMonitorService
                 $"{station.Name}: {ex.Message}");
 
             return null;
+        }
+        finally
+        {
+            if (entered)
+                _metadataConcurrency.Release();
         }
     }
 

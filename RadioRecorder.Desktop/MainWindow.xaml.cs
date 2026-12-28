@@ -23,7 +23,7 @@ namespace RadioRecorder.Desktop;
 
 public partial class MainWindow : Window
 {
-    private const int StationStatusRefreshIntervalSeconds = 5;
+    private const int StationStatusRefreshIntervalSeconds = 15;
 
     private RecordingApplicationService? _applicationService;
 
@@ -580,10 +580,26 @@ public partial class MainWindow : Window
         });
     }
 
+    private const int MaxVisibleLogCharacters = 200_000;
+
     private void Log(string message)
     {
         LogTextBox.AppendText(
             $"[{DateTime.Now:HH:mm:ss}] {message}{Environment.NewLine}");
+
+        // El TextBox no debe crecer indefinidamente durante sesiones largas.
+        // Solo se limita la vista; los logs persistentes no se modifican.
+        if (LogTextBox.Text.Length > MaxVisibleLogCharacters)
+        {
+            var removeUntil = LogTextBox.Text.Length - MaxVisibleLogCharacters;
+            var nextLine = LogTextBox.Text.IndexOf('\n', removeUntil);
+            if (nextLine >= 0)
+                LogTextBox.Select(0, nextLine + 1);
+            else
+                LogTextBox.Select(0, removeUntil);
+
+            LogTextBox.SelectedText = string.Empty;
+        }
 
         LogTextBox.ScrollToEnd();
     }
