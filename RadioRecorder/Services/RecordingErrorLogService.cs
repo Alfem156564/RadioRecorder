@@ -1,4 +1,5 @@
-﻿using System.Text.Json;
+﻿using RadioRecorder.Configuration;
+using System.Text.Json;
 using RadioRecorder.Models;
 
 namespace RadioRecorder.Services;
@@ -32,8 +33,7 @@ public static class RecordingErrorLogService
 
         var dayFolder = $"{GetSpanishMonthAbbreviation(logicalTime.Month)}-{logicalTime:dd}";
         var directory = Path.Combine(
-            AppContext.BaseDirectory,
-            "Recordings",
+            RecordingStorageSettings.RecordingsPath,
             "Errores",
             dayFolder);
 

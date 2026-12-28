@@ -1,4 +1,5 @@
 ﻿
+using RadioRecorder.Configuration;
 using RadioRecorder.Data;
 using RadioRecorder.Desktop.Services;
 using RadioRecorder.Interfaces;
@@ -54,6 +55,9 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
 
+        RecordingsPathText.Text = RecordingStorageSettings.RecordingsPath;
+        RecordingsPathText.ToolTip = RecordingStorageSettings.RecordingsPath;
+
         var interval = StationStatusRefreshIntervalSeconds;
 
         var intervalText = interval % 60 == 0
@@ -101,6 +105,47 @@ public partial class MainWindow : Window
         finally
         {
             _loadingPlazaSelection = false;
+        }
+    }
+
+    private void ChooseRecordingsFolder_Click(
+        object sender,
+        RoutedEventArgs e)
+    {
+        try
+        {
+            var dialog = new Microsoft.Win32.OpenFolderDialog
+            {
+                Title = "Selecciona la carpeta donde se guardarán las grabaciones",
+                InitialDirectory = Directory.Exists(RecordingStorageSettings.RecordingsPath)
+                    ? RecordingStorageSettings.RecordingsPath
+                    : Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
+                Multiselect = false
+            };
+
+            if (dialog.ShowDialog(this) != true)
+                return;
+
+            RecordingStorageSettings.SetRecordingsPath(dialog.FolderName);
+            RecordingsPathText.Text = RecordingStorageSettings.RecordingsPath;
+            RecordingsPathText.ToolTip = RecordingStorageSettings.RecordingsPath;
+
+            Log($"Carpeta de grabaciones configurada: {RecordingStorageSettings.RecordingsPath}");
+
+            MessageBox.Show(
+                "La carpeta de grabaciones se guardó correctamente. " +
+                "Las próximas grabaciones y los nuevos logs de errores utilizarán esta ubicación.",
+                "Almacenamiento actualizado",
+                MessageBoxButton.OK,
+                MessageBoxImage.Information);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(
+                $"No se pudo guardar la carpeta de grabaciones.\\n\\n{ex.Message}",
+                "Error de almacenamiento",
+                MessageBoxButton.OK,
+                MessageBoxImage.Error);
         }
     }
 

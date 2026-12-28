@@ -1,4 +1,5 @@
-﻿using System.Diagnostics;
+﻿using RadioRecorder.Configuration;
+using System.Diagnostics;
 using RadioRecorder.Models;
 
 namespace RadioRecorder.Services;
@@ -80,8 +81,7 @@ public class RadioRecorderService
 
         var recordingsFolder =
             Path.Combine(
-                AppContext.BaseDirectory,
-                "Recordings",
+                RecordingStorageSettings.RecordingsPath,
                 cityFolder,
                 dayFolder);
 
